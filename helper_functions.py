@@ -75,6 +75,13 @@ class Node:
             return l
         else: return [self]
 
+    def get_leaves(self):
+        if self.left and self.right: 
+            l = self.left.get_leaves()
+            l.extend(self.right.get_leaves())
+            return l
+        else: return [self]
+
     def set_depth(self):
         if self.left and self.right:
             if not self.depth: self.depth = 0
@@ -82,6 +89,27 @@ class Node:
             self.right.depth = self.depth + 1
             self.left.set_depth()
             self.right.set_depth()
+
+    def max_distance(self):
+        if self.left and self.right:
+            l = self.left.max_distance() + self.left_distance
+            r = self.right.max_distance() + self.right_distance
+            return max(l, r)
+        else: return 0
+
+    def reorder(self):
+        if self.left and self.right:
+            if self.left.leaf_num() > self.right.leaf_num():
+                t, dt = self.left, self.left_distance
+                self.left, self.right = self.right, t
+                self.left_distance, self.right_distance = self.right_distance, dt
+            elif self.left.leaf_num() == self.right.leaf_num():
+                if self.left_distance > self.right_distance:
+                    t, dt = self.left, self.left_distance
+                    self.left, self.right = self.right, t
+                    self.left_distance, self.right_distance = self.right_distance, dt
+            self.left.reorder()
+            self.right.reorder()
 
     def set_order(self):
 
@@ -121,27 +149,25 @@ def neighbor_joining(distances: np.ndarray, labels: list) -> Node:
 
     """
     distances = distances.copy()
-    nodes = [Node(label, None, np.nan, None, np.nan, np.nan) for label in labels]
+    nodes = [Node(label, None, 0, None, 0, 0) for label in labels]
     n = len(labels)
 
     while (n > 2):
-        s0 = np.sum(distances, 1, keepdims=True)
+        s0 = np.sum(distances, axis = 1, keepdims = True)
         q = distances * (n - 2) - s0 - s0.T + np.diag(np.array([np.inf] * n))
         x, y = np.argmin(q) // n, np.argmin(q) % n
         assert x != y
-        print(x, y)
-        dx = distances[x, y] / 2 + np.sum(distances[x, :] - distances[y, :]) / (2 * n - 4)
+        if x < y: x, y = y, x
+        dx = (distances[x, y] + (s0[x, 0] - s0[y, 0]) / (n - 2) ) / 2
         dy = distances[x, y] - dx
-        d = np.array([(distances[x, k] + distances[k, y] - distances[x, y]) / 2 for k in range(n) if k != x and k != y], ndmin=2)
-        node = Node("", nodes[x], dx, nodes[y], dy, 0)
-        nodes.pop(max(x, y))
-        nodes.pop(min(x, y))
-        nodes.insert(0, node)
+        d = np.array([(distances[x, k] + distances[y, k] - distances[x, y]) / 2 for k in range(n) if k != x and k != y], ndmin=2)
+        node = Node(f"{n}", nodes.pop(x), dx, nodes.pop(y), dy, 0)
+        nodes.append(node)
         distances = np.delete(distances, [x, y], axis = 0)
         distances = np.delete(distances, [x, y], axis = 1)
-        distances = np.concatenate((d, distances), axis = 0)
-        d = np.hstack(([[0]], d)).T
-        distances = np.concatenate((d, distances), axis = 1)
+        distances = np.concatenate((distances, d), axis = 0)
+        d = np.hstack((d, [[0]])).T
+        distances = np.concatenate((distances, d), axis = 1)
         n = n - 1
     return Node("root", nodes[0], distances[0, 1] / 2, nodes[1], distances[0, 1] / 2, 0)
 
@@ -172,31 +198,58 @@ def plot_nj_tree(tree: Node, ax: Axes = None, **kwargs) -> None:
 
     n = tree.leaf_num()
 
-    tree.set_depth()
+    if "groups" in kwargs and "colormap" in kwargs:
+        groups = kwargs["groups"]
+        colormap = kwargs["colormap"]
+    else: groups = None
+
+    tree.reorder()
     tree.set_order()
 
-    print(n)
-    print([x.order for x in tree.get_nodes()])
+    m = tree.max_distance()
 
-    l, r = tree.left.leaf_num(), tree.right.leaf_num()
-
-    tree.point = (0.25, l / (l + r))
-
-    def set_points(tree : Node, x, w):
+    def set_points(tree : Node, u, d):
         if not tree.left and not tree.right:
-            tree.point = (x + w, tree.order / (n - 1))
+            tree.point = (u + d, tree.order / (n - 1))
         else:
-            set_points(tree.right, x + w, w / 2)
-            set_points(tree.left, x + w, w / 2)
-            _, y1 = tree.left.point
-            _, y2 = tree.right.point
-            tree.point = (x + w, (y1 + y2) / 2)
+            set_points(tree.left, u + d, tree.left_distance)
+            set_points(tree.right, u + d, tree.right_distance)
             
-    set_points(tree.left, 0, 0.5)
-    set_points(tree.right, 0, 0.5)
-    nodes = tree.get_nodes()
-    points = [node.point for node in nodes]
-    return points
+            x1, y1 = tree.left.point
+            x2, y2 = tree.right.point
+            tree.point = (u + d, (y1 + y2) / 2)
+            u, w = tree.point
+            ax.plot([u, u], [w, y1], color="#999999")
+            ax.plot([u, x1], [y1, y1], color="#999999")
+            ax.plot([u, u], [w, y2], color="#999999")
+            ax.plot([u, x2], [y2, y2], color="#999999")
+
+    set_points(tree, 0, 0)
+
+    leaves = tree.get_leaves()
+    x, y = [], []
+    labels = []
+    for leaf in leaves:
+        x.append(leaf.point[0])
+        y.append(leaf.point[1])
+        if "r" in kwargs: ax.text(leaf.point[0] + m * kwargs["r"], leaf.point[1], leaf.name.split("|")[0], va = "center")
+        else: ax.text(leaf.point[0] + m * 0.03, leaf.point[1], leaf.name.split("|")[0], va = "center")
+        if groups: labels.append(groups[leaf.name])
+
+    ax.spines['top'].set_visible(False)
+    ax.spines['right'].set_visible(False)
+    ax.spines['left'].set_visible(False)
+    ax.set_yticks([])
+    if "xlim" in kwargs: ax.set_xlim(kwargs["xlim"])
+    
+    if groups:
+        for group in colormap:
+            l = [i for i in range(len(labels)) if labels[i] == group]
+            xl, yl = [x[i] for i in l], [y[i] for i in l]
+            ax.scatter(xl, yl, c = colormap[group], zorder = 10, label = group)
+
+        ax.legend(loc = "upper left")
+    else: ax.scatter(x, y, c = "#000000", zorder = 10)
 
 
 def _find_a_parent_to_node(tree: Node, node: Node) -> tuple:
@@ -288,7 +341,15 @@ def sort_children_by_leaves(tree: Node) -> None:
         The root node of the tree.
 
     """
-    raise NotImplementedError()
+
+    if tree.left and tree.right:
+        if tree.left.leaf_num() > tree.right.leaf_num():
+            t = tree.left
+            tree.left, tree.right = tree.right, t
+        sort_children_by_leaves(tree.left)
+        sort_children_by_leaves(tree.right)
+    elif tree.left: sort_children_by_leaves(tree.left)
+    elif tree.right: sort_children_by_leaves(tree.right)
 
 
 def plot_nj_tree_radial(tree: Node, ax: Axes = None, **kwargs) -> None:
@@ -315,3 +376,69 @@ def plot_nj_tree_radial(tree: Node, ax: Axes = None, **kwargs) -> None:
 
     """
     raise NotImplementedError()
+
+
+def global_alignment(seq1, seq2, scoring_function):
+    """Global sequence alignment using the Needleman–Wunsch algorithm.
+
+    Indels should be denoted with the "-" character.
+
+    If multiple alignments achieve the same optimal score, you may return any
+    one of them.
+
+    Parameters
+    ----------
+    seq1: str
+        First sequence to be aligned.
+    seq2: str
+        Second sequence to be aligned.
+    scoring_function: Callable
+
+    Returns
+    -------
+    str
+        First aligned sequence.
+    str
+        Second aligned sequence.
+    float
+        Final score of the alignment.
+
+    Examples
+    --------
+    >>> def scoring_function(x, y):
+    ...     return -5 if x == "-" or y == "-" else [-1, 5][x == y]
+    ...
+    >>> global_alignment("abracadabra", "dabarakadara", scoring_function)
+    ('-ab-racadabra', 'dabarakada-ra', 29.0)
+
+    Other alignments are not possible.
+
+    """
+    n, m = len(seq1), len(seq2)
+    grid = np.zeros((n + 1, m + 1), dtype=float)
+    for i in range(1, n + 1): grid[i, 0] = grid[i - 1, 0] + scoring_function(seq1[i - 1], "-")
+    for j in range(1, m + 1): grid[0, j] = grid[0, j - 1] + scoring_function("-", seq2[j - 1])
+
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            grid[i, j] = max(grid[i - 1, j] + scoring_function(seq1[i - 1], "-"),
+                             grid[i, j - 1] + scoring_function("-", seq2[j - 1]),
+                             grid[i - 1, j - 1] + scoring_function(seq1[i - 1], seq2[j - 1]))
+    
+    s1, s2 = "", ""
+    x, y = n, m
+    while not (x == 0 and y == 0):
+        if x == 0 or grid[x, y - 1] + scoring_function("-", seq2[y - 1]) == grid[x, y]: 
+            s1 = s1 + "-"
+            s2 = s2 + seq2[y - 1]
+            x, y = x, y - 1
+        elif y == 0 or grid[x - 1, y] + scoring_function(seq1[x - 1], "-") == grid[x, y]: 
+            s1 = s1 + seq1[x - 1]
+            s2 = s2 + "-"
+            x, y = x - 1, y
+        elif grid[x - 1, y - 1] + scoring_function(seq1[x - 1], seq2[y - 1]) == grid[x, y]:
+            s1 = s1 + seq1[x - 1]
+            s2 = s2 + seq2[y - 1]
+            x, y = x - 1, y - 1
+
+    return (s1[::-1], s2[::-1], float(grid[n, m]))
